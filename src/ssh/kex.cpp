@@ -20,6 +20,7 @@ extern "C" {
 #include "ssh2.h"
 #include "hostinfo.h"
 #include <openssl/rand.h>
+#include <openssl/ecdh.h>
 #include <QtCore/QCryptographicHash>
 
 #ifdef SSH_DEBUG
@@ -34,11 +35,20 @@ namespace QTerm
 {
 
 SSH2Kex::SSH2Kex(SSH2InBuffer * in, SSH2OutBuffer * out, const QByteArray & server, const QByteArray & client, QObject * parent)
-        : QObject(parent), m_kexList(), m_hostKeyList(), m_encList(), m_macList(), m_compList(), V_S(server), V_C(client), I_S(), I_C(), m_status(Init), m_sessionID()
+        : QObject(parent), m_kexMode(DH), m_kexType(), m_qc(), m_qs(), m_ecKey(NULL),
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+          m_x25519Key(NULL),
+#endif
+          m_kexList(), m_hostKeyList(), m_encList(), m_macList(), m_compList(), V_S(server), V_C(client), I_S(), I_C(), m_status(Init), m_sessionID()
 {
-    m_kexList << "diffie-hellman-group14-sha256" << "diffie-hellman-group14-sha1" << "diffie-hellman-group1-sha1";
-    m_hostKeyList << "rsa-sha2-512" << "rsa-sha2-256" << "ssh-rsa" << "ssh-dss";
-    m_encList << "aes128-cbc" << "aes128-ctr" << "3des-cbc";
+    m_kexList
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+            << "curve25519-sha256" << "curve25519-sha256@libssh.org"
+#endif
+            << "ecdh-sha2-nistp256"
+            << "diffie-hellman-group14-sha256" << "diffie-hellman-group14-sha1" << "diffie-hellman-group1-sha1";
+    m_hostKeyList << "rsa-sha2-512" << "rsa-sha2-256" << "ecdsa-sha2-nistp256" << "ssh-rsa" << "ssh-dss";
+    m_encList << "aes128-ctr" << "aes192-ctr" << "aes256-ctr" << "aes128-cbc" << "3des-cbc";
     m_macList << "hmac-sha2-512" << "hmac-sha2-256" << "hmac-sha1" << "hmac-md5";
     m_compList << "none";
 
@@ -61,6 +71,12 @@ SSH2Kex::SSH2Kex(SSH2InBuffer * in, SSH2OutBuffer * out, const QByteArray & serv
 
 SSH2Kex::~SSH2Kex()
 {
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    if (m_x25519Key)
+        EVP_PKEY_free(m_x25519Key);
+#endif
+    if (m_ecKey)
+        EC_KEY_free(m_ecKey);
     BN_clear_free(g);
     BN_clear_free(p);
     BN_clear_free(x);
@@ -104,7 +120,9 @@ void SSH2Kex::sendKex()
     RAND_bytes((unsigned char *) cookie.data(), 16);
 
     m_out->putData(cookie);
-    m_out->putString(m_kexList.join(",").toUtf8());
+    QStringList kexAlgorithms = m_kexList;
+    kexAlgorithms << "ext-info-c";
+    m_out->putString(kexAlgorithms.join(",").toUtf8());
     m_out->putString(m_hostKeyList.join(",").toUtf8());
     m_out->putString(m_encList.join(",").toUtf8());
     m_out->putString(m_encList.join(",").toUtf8());
@@ -126,6 +144,8 @@ void SSH2Kex::sendKex()
 
 void SSH2Kex::sendKexDH(const QString & dhtype)
 {
+    m_kexType = dhtype;
+    m_kexMode = DH;
     if (dhtype == "diffie-hellman-group14-sha1") {
         DHGroup14();
         m_hashAlgorithm = QCryptographicHash::Sha1;
@@ -135,10 +155,128 @@ void SSH2Kex::sendKexDH(const QString & dhtype)
     } else if (dhtype == "diffie-hellman-group14-sha256") {
         DHGroup14();
         m_hashAlgorithm = QCryptographicHash::Sha256;
+    } else if (dhtype == "curve25519-sha256" || dhtype == "curve25519-sha256@libssh.org") {
+        if (!generateX25519()) {
+            emit error("Failed to generate curve25519 key!");
+            return;
+        }
+        m_kexMode = ECDH;
+        m_hashAlgorithm = QCryptographicHash::Sha256;
+    } else if (dhtype == "ecdh-sha2-nistp256") {
+        if (!generateEcdhNistp256()) {
+            emit error("Failed to generate ecdh key!");
+            return;
+        }
+        m_kexMode = ECDH;
+        m_hashAlgorithm = QCryptographicHash::Sha256;
+    } else {
+        emit error("Unsupported key exchange algorithm: " + dhtype);
+        return;
     }
     m_out->startPacket(SSH2_MSG_KEXDH_INIT);
-    m_out->putBN(e);
+    if (m_kexMode == ECDH)
+        m_out->putString(m_qc);
+    else
+        m_out->putBN(e);
     m_out->sendPacket();
+}
+
+bool SSH2Kex::generateX25519()
+{
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new_id(EVP_PKEY_X25519, NULL);
+    if (!pctx)
+        return false;
+    EVP_PKEY *pkey = NULL;
+    bool ok = EVP_PKEY_keygen_init(pctx) > 0 && EVP_PKEY_keygen(pctx, &pkey) > 0;
+    EVP_PKEY_CTX_free(pctx);
+    if (!ok || !pkey)
+        return false;
+    size_t len = 32;
+    m_qc.resize(32);
+    if (EVP_PKEY_get_raw_public_key(pkey, (unsigned char *) m_qc.data(), &len) <= 0 || len != 32) {
+        EVP_PKEY_free(pkey);
+        return false;
+    }
+    m_x25519Key = pkey;
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool SSH2Kex::deriveX25519(const QByteArray & peerPublic)
+{
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    if (!m_x25519Key || peerPublic.size() != 32)
+        return false;
+    EVP_PKEY *peer = EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, NULL, (const unsigned char *) peerPublic.constData(), peerPublic.size());
+    if (!peer)
+        return false;
+    EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new(m_x25519Key, NULL);
+    bool ok = pctx != NULL
+              && EVP_PKEY_derive_init(pctx) > 0
+              && EVP_PKEY_derive_set_peer(pctx, peer) > 0;
+    size_t len = 0;
+    if (ok)
+        ok = EVP_PKEY_derive(pctx, NULL, &len) > 0;
+    QByteArray shared;
+    if (ok) {
+        shared.resize((int) len);
+        ok = EVP_PKEY_derive(pctx, (unsigned char *) shared.data(), &len) > 0;
+    }
+    if (pctx)
+        EVP_PKEY_CTX_free(pctx);
+    EVP_PKEY_free(peer);
+    if (!ok || shared.isEmpty())
+        return false;
+    if (BN_bin2bn((const unsigned char *) shared.constData(), shared.size(), K) == NULL)
+        return false;
+    return !BN_is_zero(K);
+#else
+    Q_UNUSED(peerPublic);
+    return false;
+#endif
+}
+
+bool SSH2Kex::generateEcdhNistp256()
+{
+    m_ecKey = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
+    if (!m_ecKey || EC_KEY_generate_key(m_ecKey) != 1)
+        return false;
+    const EC_GROUP *group = EC_KEY_get0_group(m_ecKey);
+    const EC_POINT *pub = EC_KEY_get0_public_key(m_ecKey);
+    size_t len = EC_POINT_point2oct(group, pub, POINT_CONVERSION_UNCOMPRESSED, NULL, 0, NULL);
+    if (len == 0)
+        return false;
+    m_qc.resize((int) len);
+    return EC_POINT_point2oct(group, pub, POINT_CONVERSION_UNCOMPRESSED, (unsigned char *) m_qc.data(), len, NULL) == len;
+}
+
+bool SSH2Kex::deriveEcdhNistp256(const QByteArray & peerPublic)
+{
+    if (!m_ecKey || peerPublic.isEmpty())
+        return false;
+    const EC_GROUP *group = EC_KEY_get0_group(m_ecKey);
+    EC_POINT *peer = EC_POINT_new(group);
+    if (!peer)
+        return false;
+    bool ok = EC_POINT_oct2point(group, peer, (const unsigned char *) peerPublic.constData(), peerPublic.size(), NULL) == 1;
+    QByteArray shared;
+    if (ok) {
+        int fieldSize = (EC_GROUP_get_degree(group) + 7) / 8;
+        shared.resize(fieldSize);
+        int len = ECDH_compute_key(shared.data(), fieldSize, peer, m_ecKey, NULL);
+        ok = len > 0;
+        if (ok)
+            shared.resize(len);
+    }
+    EC_POINT_free(peer);
+    if (!ok)
+        return false;
+    if (BN_bin2bn((const unsigned char *) shared.constData(), shared.size(), K) == NULL)
+        return false;
+    return !BN_is_zero(K);
 }
 
 void SSH2Kex::DHGroup1()
@@ -245,6 +383,9 @@ void SSH2Kex::readKexInit()
     qDebug() << "Kex: " << kexType << "Host: " << hostKeyType;
     #endif
 
+    if (kexType.isEmpty() || hostKeyType.isEmpty()) {
+        return;
+    }
     if (encTypeCS.isEmpty() || macTypeCS.isEmpty() || compTypeCS.isEmpty()) {
         return;
     }
@@ -299,11 +440,23 @@ void SSH2Kex::readKexReply()
         return;
     }
 
-    m_in->getBN(f);
-    QByteArray sign = m_in->getString();
-    m_in->atEnd();
+    QByteArray sign;
+    if (m_kexMode == ECDH) {
+        m_qs = m_in->getString();
+        sign = m_in->getString();
+        m_in->atEnd();
+        bool ok = (m_kexType == "ecdh-sha2-nistp256") ? deriveEcdhNistp256(m_qs) : deriveX25519(m_qs);
+        if (!ok) {
+            emit error("Failed to compute shared secret!");
+            return;
+        }
+    } else {
+        m_in->getBN(f);
+        sign = m_in->getString();
+        m_in->atEnd();
+        BN_mod_exp(K, f, x, p, ctx);
+    }
 
-    BN_mod_exp(K, f, x, p, ctx);
     SSH2OutBuffer tmp(NULL);
     tmp.startPacket();
     tmp.putString(V_C.replace("\r","").replace("\n",""));
@@ -311,8 +464,13 @@ void SSH2Kex::readKexReply()
     tmp.putString(I_C);
     tmp.putString(I_S);
     tmp.putString(K_S);
-    tmp.putBN(e);
-    tmp.putBN(f);
+    if (m_kexMode == ECDH) {
+        tmp.putString(m_qc);
+        tmp.putString(m_qs);
+    } else {
+        tmp.putBN(e);
+        tmp.putBN(f);
+    }
     tmp.putBN(K);
 
     QByteArray key = QCryptographicHash::hash(tmp.buffer(), (QCryptographicHash::Algorithm)m_hashAlgorithm);
@@ -370,6 +528,7 @@ bool SSH2Kex::verifySignature(const QByteArray & hash, const QByteArray & hostKe
 #endif
     DSA *dsa = DSA_new();
     RSA *rsa = RSA_new();
+    EC_KEY *ecKey = NULL;
     BIGNUM * e = BN_new();
     BIGNUM * n = BN_new();
     BIGNUM * p = BN_new();
@@ -396,6 +555,27 @@ bool SSH2Kex::verifySignature(const QByteArray & hash, const QByteArray & hostKe
         tmp.atEnd();
         DSA_set0_pqg(dsa, p, q, g);
         DSA_set0_key(dsa, pub_key, NULL);
+    }
+
+    if (type == "ecdsa-sha2-nistp256") {
+        QByteArray curveName = tmp.getString();
+        QByteArray point = tmp.getString();
+        tmp.atEnd();
+        if (curveName == "nistp256") {
+            ecKey = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
+            if (ecKey) {
+                const EC_GROUP *group = EC_KEY_get0_group(ecKey);
+                EC_POINT *pub = EC_POINT_new(group);
+                if (pub && EC_POINT_oct2point(group, pub, (const unsigned char *) point.constData(), point.size(), NULL) == 1) {
+                    EC_KEY_set_public_key(ecKey, pub);
+                } else {
+                    EC_KEY_free(ecKey);
+                    ecKey = NULL;
+                }
+                if (pub)
+                    EC_POINT_free(pub);
+            }
+        }
     }
 
     tmp.buffer().append(signature);
@@ -447,6 +627,26 @@ bool SSH2Kex::verifySignature(const QByteArray & hash, const QByteArray & hostKe
 
     }
 
+    if (type == "ecdsa-sha2-nistp256" && ecKey) {
+        SSH2InBuffer sigIn(NULL);
+        sigIn.buffer().append(signBlob);
+        BIGNUM *r = BN_new();
+        BIGNUM *s = BN_new();
+        sigIn.getBN(r);
+        sigIn.getBN(s);
+        ECDSA_SIG *sig = ECDSA_SIG_new();
+        if (sig && ECDSA_SIG_set0(sig, r, s) == 1) {
+            QByteArray digest = QCryptographicHash::hash(hash, QCryptographicHash::Sha256);
+            ret = ECDSA_do_verify((const unsigned char *) digest.constData(), digest.size(), sig, ecKey);
+        } else {
+            BN_free(r);
+            BN_free(s);
+        }
+        ECDSA_SIG_free(sig);
+    }
+
+    if (ecKey)
+        EC_KEY_free(ecKey);
     DSA_free(dsa);
     RSA_free(rsa);
 
@@ -471,7 +671,8 @@ QByteArray SSH2Kex::deriveKey(const QByteArray & hash, const QByteArray & sessio
     sha1Hash.addData(QByteArray(1,id));
     sha1Hash.addData(sessionID);
     QByteArray digest = sha1Hash.result();
-    for (uint have = 20; need > have; have += need) {
+    int blockSize = digest.size();
+    for (uint have = blockSize; need > have; have += blockSize) {
         sha1Hash.reset();
         sha1Hash.addData(tmp.buffer());
         sha1Hash.addData(hash);

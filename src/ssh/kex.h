@@ -12,7 +12,11 @@
 #ifndef SSH_KEX_H
 #define SSH_KEX_H
 
+#include <openssl/opensslv.h>
 #include <openssl/bn.h>
+#include <openssl/ec.h>
+#include <openssl/evp.h>
+#include <openssl/obj_mac.h>
 #include <QtCore/QObject>
 #include <QtCore/QStringList>
 
@@ -53,12 +57,28 @@ private:
     void readKexReply();
     void DHGroup1();
     void DHGroup14();
+    bool generateX25519();
+    bool deriveX25519(const QByteArray & peerPublic);
+    bool generateEcdhNistp256();
+    bool deriveEcdhNistp256(const QByteArray & peerPublic);
     QString chooseAlgorithm(const QStringList & target, const QStringList & available);
     void initTransport(const QByteArray & hash);
     enum Status
     {
         Init, KexSent, NewKeysReceived, NewKeysSent
     };
+    enum KexMode
+    {
+        DH, ECDH
+    };
+    KexMode m_kexMode;
+    QString m_kexType;
+    QByteArray m_qc;
+    QByteArray m_qs;
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    EVP_PKEY *m_x25519Key;
+#endif
+    EC_KEY *m_ecKey;
     QStringList m_kexList;
     QStringList m_hostKeyList;
     QStringList m_encList;

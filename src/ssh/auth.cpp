@@ -32,7 +32,7 @@ namespace QTerm
 {
 
 SSH2Auth::SSH2Auth(QByteArray & sessionID, SSH2InBuffer * in, SSH2OutBuffer * out, QObject *parent)
-        : QObject(parent), m_username(), m_method(), m_authMethod(None), m_lastTried(None), m_sessionID(sessionID), m_keyType(Unknown), m_publicKeyAuthAvailable(false), m_tries(0)
+        : QObject(parent), m_username(), m_method(), m_authMethod(None), m_lastTried(None), m_sessionID(sessionID), m_keyType(Unknown), m_publicKeyAuthAvailable(false), m_pubKeyAlgoIndex(0), m_tries(0)
 {
     m_in = in;
     m_out = out;
@@ -118,6 +118,9 @@ void SSH2Auth::authPacketReceived(int flag)
     case SSH2_MSG_SERVICE_ACCEPT:
         noneAuth();
         break;
+    case SSH2_MSG_EXT_INFO:
+        handleExtInfo();
+        break;
     case SSH2_MSG_USERAUTH_FAILURE:
         m_in->getUInt8();//flag
         m_method = m_in->getString();
@@ -172,10 +175,23 @@ void SSH2Auth::authPacketReceived(int flag)
 
 void SSH2Auth::failureHandler()
 {
-    if (m_method.contains("publickey") && m_publicKeyAuthAvailable && m_lastTried == None) {
-        m_lastTried = PublicKey;
-        publicKeyAuth();
-    } else if (m_method.contains("keyboard-interactive") && m_lastTried <= PublicKey) {
+    if (m_method.contains("publickey") && m_publicKeyAuthAvailable && m_lastTried <= PublicKey) {
+        if (m_lastTried != PublicKey) {
+            m_lastTried = PublicKey;
+            m_pubKeyAlgos = publicKeyAlgorithms();
+            m_pubKeyAlgoIndex = 0;
+            m_pubKeyAlgo = m_pubKeyAlgos.value(0);
+            publicKeyAuth();
+            return;
+        }
+        if (m_pubKeyAlgoIndex + 1 < m_pubKeyAlgos.size()) {
+            m_pubKeyAlgoIndex++;
+            m_pubKeyAlgo = m_pubKeyAlgos.at(m_pubKeyAlgoIndex);
+            publicKeyAuth();
+            return;
+        }
+    }
+    if (m_method.contains("keyboard-interactive") && m_lastTried <= PublicKey) {
         if (m_tries > 1) {
             m_lastTried = Keyboard;
             m_tries = 0;
@@ -271,12 +287,54 @@ void SSH2Auth::publicKeyAuth()
     m_out->putString("ssh-connection");
     m_out->putString("publickey");
     m_out->putUInt8(0);
-    m_out->putString(m_key->type());
+    m_out->putString(m_pubKeyAlgo.toUtf8());
     m_out->putString(m_key->publicKey());
     m_out->sendPacket();
 #ifdef SSH_DEBUG
     qDebug() << "Public Key Sent";
 #endif
+}
+
+void SSH2Auth::handleExtInfo()
+{
+    m_in->getUInt8();
+    uint32_t count = m_in->getUInt32();
+    for (uint32_t i = 0; i < count; i++) {
+        QByteArray name = m_in->getString();
+        QByteArray value = m_in->getString();
+        if (name == "server-sig-algs") {
+#if QT_VERSION < QT_VERSION_CHECK(5,15,0)
+            QString::SplitBehavior behavior = QString::SkipEmptyParts;
+#else
+            Qt::SplitBehavior behavior = Qt::SkipEmptyParts;
+#endif
+            m_serverSigAlgs = QString::fromLatin1(value).split(",", behavior);
+#ifdef SSH_DEBUG
+            qDebug() << "server-sig-algs:" << m_serverSigAlgs;
+#endif
+        }
+    }
+}
+
+QStringList SSH2Auth::publicKeyAlgorithms()
+{
+    if (!m_key)
+        return QStringList();
+    if (m_key->type() == "ssh-rsa") {
+        QStringList supported;
+        supported << "rsa-sha2-512" << "rsa-sha2-256" << "ssh-rsa";
+        if (!m_serverSigAlgs.isEmpty()) {
+            QStringList filtered;
+            foreach(const QString & algorithm, supported) {
+                if (m_serverSigAlgs.contains(algorithm))
+                    filtered << algorithm;
+            }
+            if (!filtered.isEmpty())
+                return filtered;
+        }
+        return supported;
+    }
+    return QStringList() << m_key->type();
 }
 
 SSH2Auth::KeyType SSH2Auth::checkPrivateKeyType(const QByteArray & data)
@@ -303,26 +361,44 @@ void SSH2Auth::generateSign()
     m_out->putString("ssh-connection");
     m_out->putString("publickey");
     m_out->putUInt8(1);
+    m_out->putString(m_pubKeyAlgo.toUtf8());
+    m_out->putString(m_key->publicKey());
+    QByteArray signData = tmp.buffer() + m_out->buffer();
+
+    SSH2OutBuffer sigPacket(0);
+    sigPacket.startPacket();
     if (m_key->type() == "ssh-rsa") {
         RSA * rsa = static_cast<SSH2RSAKey *>(m_key)->privateKey();
-        m_out->putString("ssh-rsa");
-        m_out->putString(m_key->publicKey());
-        QByteArray buf = QCryptographicHash::hash(tmp.buffer() + m_out->buffer(), QCryptographicHash::Sha1);
+        QCryptographicHash::Algorithm hashAlgorithm = QCryptographicHash::Sha1;
+        const EVP_MD * md = EVP_sha1();
+        if (m_pubKeyAlgo == "rsa-sha2-512") {
+            hashAlgorithm = QCryptographicHash::Sha512;
+            md = EVP_sha512();
+        } else if (m_pubKeyAlgo == "rsa-sha2-256") {
+            hashAlgorithm = QCryptographicHash::Sha256;
+            md = EVP_sha256();
+        }
+        QByteArray buf = QCryptographicHash::hash(signData, hashAlgorithm);
         QByteArray sigblob(RSA_size(rsa), 0);
         unsigned int siglen = 0;
-        RSA_sign(NID_sha1, (uchar*) buf.data(), buf.size(), (unsigned char *) sigblob.data(), &siglen, rsa);
-        m_out->putUInt32(4 + 7 + 4 + sigblob.size());
-        m_out->putString("ssh-rsa");
-        m_out->putString(sigblob);
-    } else if (m_key->type() == "ssh-dsa") {
+        if (RSA_sign(EVP_MD_type(md), (uchar*) buf.data(), buf.size(), (unsigned char *) sigblob.data(), &siglen, rsa) != 1) {
+            qDebug("RSA_sign failed");
+            return;
+        }
+        sigblob.resize(siglen);
+        sigPacket.putString(m_pubKeyAlgo.toUtf8());
+        sigPacket.putString(sigblob);
+    } else if (m_key->type() == "ssh-dss") {
         DSA_SIG *sig = NULL;
         uint rlen, slen;
         DSA * dsa = static_cast<SSH2DSAKey *>(m_key)->privateKey();
-        m_out->putString("ssh-dss");
-        m_out->putString(m_key->publicKey());
-        QByteArray buf = QCryptographicHash::hash(tmp.buffer() + m_out->buffer(), QCryptographicHash::Sha1);
+        QByteArray buf = QCryptographicHash::hash(signData, QCryptographicHash::Sha1);
         QByteArray sigblob(40, 0);
         sig = DSA_do_sign((uchar*) buf.data(), buf.size(), dsa);
+        if (!sig) {
+            qDebug("DSA_do_sign failed");
+            return;
+        }
 
         const BIGNUM * r;
         const BIGNUM * s;
@@ -336,11 +412,14 @@ void SSH2Auth::generateSign()
         BN_bn2bin(r, (uchar *) sigblob.data() + 20 - rlen);
         BN_bn2bin(s, (uchar *) sigblob.data() + 40 - slen);
         DSA_SIG_free(sig);
-        m_out->putUInt32(4 + 7 + 4 + sigblob.size());
-        m_out->putString("ssh-dss");
-        m_out->putString(sigblob);
+        sigPacket.putString("ssh-dss");
+        sigPacket.putString(sigblob);
+    } else {
+        qDebug("Unsupported public key type");
+        return;
     }
 
+    m_out->putString(sigPacket.buffer());
     m_out->sendPacket();
 
 }

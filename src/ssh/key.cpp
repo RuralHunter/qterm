@@ -40,7 +40,7 @@ QByteArray SSH2RSAKey::publicKey()
 }
 
 SSH2DSAKey::SSH2DSAKey(DSA * keyData)
-    :SSH2Key("ssh-dsa")
+    :SSH2Key("ssh-dss")
 {
     m_key = keyData;
 }

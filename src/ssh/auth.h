@@ -14,6 +14,7 @@
 
 #include <QtCore/QObject>
 #include <QtCore/QString>
+#include <QtCore/QStringList>
 
 namespace QTerm
 {
@@ -62,6 +63,8 @@ private:
     void requestInput();
     void generateSign();
     void failureHandler();
+    void handleExtInfo();
+    QStringList publicKeyAlgorithms();
     KeyType checkPrivateKeyType(const QByteArray & data);
     QString m_username;
     QByteArray m_method;
@@ -74,6 +77,10 @@ private:
     SSHInfo * m_hostInfo;
     SSH2Key * m_key;
     bool m_publicKeyAuthAvailable;
+    QStringList m_serverSigAlgs;
+    QStringList m_pubKeyAlgos;
+    int m_pubKeyAlgoIndex;
+    QString m_pubKeyAlgo;
 
     // Give keyboardAuth and passwordAuth 3 tries.
     int m_tries;
