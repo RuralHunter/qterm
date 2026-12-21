@@ -499,7 +499,8 @@ void Window::mouseDoubleClickEvent(QMouseEvent * me)
 	if (m_scriptEngine != NULL && m_param.m_mapParam["loadscript"].toBool()) {
         QScriptValue func = m_scriptEngine->globalObject().property("QTerm").property("onMouseEvent");
         if (func.isFunction()) {
-            func.call(QScriptValue(), QScriptValueList() << 3 << (int) me->button() << (int) me->buttons() << (int) me->modifiers() << me->x() << me->y());
+            QPoint pos = m_pScreen->mapFrom(this, me->pos());
+            func.call(QScriptValue(), QScriptValueList() << 3 << (int) me->button() << (int) me->buttons() << (int) me->modifiers() << pos.x() << pos.y());
             if (m_scriptHelper->accepted()) {
                 return;
             }
@@ -516,6 +517,8 @@ void Window::mouseDoubleClickEvent(QMouseEvent * me)
 
 void Window::mousePressEvent(QMouseEvent * me)
 {
+    QPoint pos = m_pScreen->mapFrom(this, me->pos());
+
     // Left Button for selecting
     if (me->button()&Qt::LeftButton && !(me->modifiers())) {
         // clear the selected before
@@ -526,7 +529,7 @@ void Window::mousePressEvent(QMouseEvent * me)
 
         // set the selecting flag
         m_bSelecting = true;
-        m_ptSelStart = me->pos();
+        m_ptSelStart = pos;
         m_ptSelEnd = m_ptSelStart;
     }
 
@@ -534,7 +537,7 @@ void Window::mousePressEvent(QMouseEvent * me)
     if (m_scriptEngine != NULL && m_param.m_mapParam["loadscript"].toBool()) {
         QScriptValue func = m_scriptEngine->globalObject().property("QTerm").property("onMouseEvent");
         if (func.isFunction()) {
-            func.call(QScriptValue(), QScriptValueList() << 0 << (int) me->button() << (int) me->buttons() << (int) me->modifiers() << me->x() << me->y());
+            func.call(QScriptValue(), QScriptValueList() << 0 << (int) me->button() << (int) me->buttons() << (int) me->modifiers() << pos.x() << pos.y());
             if (m_scriptHelper->accepted()) {
                 return;
             }
@@ -590,15 +593,16 @@ void Window::mousePressEvent(QMouseEvent * me)
 
 void Window::mouseMoveEvent(QMouseEvent * me)
 {
-    m_ptMouse = me->pos();
+    QPoint pos = m_pScreen->mapFrom(this, me->pos());
+    m_ptMouse = pos;
     // selecting by leftbutton
     if ((me->buttons()&Qt::LeftButton) && m_bSelecting) {
-        if (me->pos().y() < childrenRect().top())
+        if (pos.y() < 0)
             m_pScreen->scrollLine(-1);
-        if (me->pos().y() > childrenRect().bottom())
+        if (pos.y() > m_pScreen->height())
             m_pScreen->scrollLine(1);
 
-        m_ptSelEnd = me->pos();
+        m_ptSelEnd = pos;
         QPoint point = m_ptSelEnd - m_ptSelStart;
         if (point.manhattanLength() > 3) {
             m_pBuffer->setSelect(m_pScreen->mapToChar(m_ptSelStart), m_pScreen->mapToChar(m_ptSelEnd), m_bRectCopy);
@@ -610,7 +614,7 @@ void Window::mouseMoveEvent(QMouseEvent * me)
 	if (m_scriptEngine != NULL && m_param.m_mapParam["loadscript"].toBool()) {
         QScriptValue func = m_scriptEngine->globalObject().property("QTerm").property("onMouseEvent");
         if (func.isFunction()) {
-            func.call(QScriptValue(), QScriptValueList() << 2 << (int) me->button() << (int) me->buttons() << (int) me->modifiers() << me->x() << me->y());
+            func.call(QScriptValue(), QScriptValueList() << 2 << (int) me->button() << (int) me->buttons() << (int) me->modifiers() << pos.x() << pos.y());
             if (m_scriptHelper->accepted()) {
                 return;
             }
@@ -625,37 +629,45 @@ void Window::mouseMoveEvent(QMouseEvent * me)
 #endif
 
     if (m_bMouse && m_bConnected) {
-        // set cursor pos, repaint if state changed
         QRect rect_old, rect_new;
-        if (m_pBBS->setCursorPos(m_pScreen->mapToChar(me->pos()), rect_old, rect_new)) {
-            m_pScreen->repaint(m_pScreen->mapToRect(rect_new));
-            m_pScreen->repaint(m_pScreen->mapToRect(rect_old));
-        }
-        // judge if URL
-        QRect rcOld;
-        QRect rcOld_IP;
-        QRect rcUrl_IP = m_rcUrl;
-        bool bUrl = false;
-        if (Global::instance()->m_pref.bUrl) {
-            if (m_pBBS->isIP(rcUrl_IP, rcOld_IP)) {
-                if (rcUrl_IP != rcOld_IP && !m_pScreen->osd()->isVisible()) {
-                    showIP();
+        if (!m_pScreen->isInContentArea(pos)) {
+            if (m_pBBS->resetCursorPos(rect_old, rect_new))
+                m_pScreen->repaint(m_pScreen->mapToRect(rect_old));
+            if (m_pScreen->osd()->isVisible() && m_pScreen->osd()->type() == PageViewMessage::IP)
+                m_pScreen->osd()->hide();
+            setCursor(cursor[9]);
+        } else {
+            // set cursor pos, repaint if state changed
+            if (m_pBBS->setCursorPos(m_pScreen->mapToChar(pos), rect_old, rect_new)) {
+                m_pScreen->repaint(m_pScreen->mapToRect(rect_new));
+                m_pScreen->repaint(m_pScreen->mapToRect(rect_old));
+            }
+            // judge if URL
+            QRect rcOld;
+            QRect rcOld_IP;
+            QRect rcUrl_IP = m_rcUrl;
+            bool bUrl = false;
+            if (Global::instance()->m_pref.bUrl) {
+                if (m_pBBS->isIP(rcUrl_IP, rcOld_IP)) {
+                    if (rcUrl_IP != rcOld_IP && !m_pScreen->osd()->isVisible()) {
+                        showIP();
+                    }
+                } else {
+                    if (m_pScreen->osd()->isVisible() && m_pScreen->osd()->type() == PageViewMessage::IP)
+                        m_pScreen->osd()->hide();
                 }
-            } else {
-                if (m_pScreen->osd()->isVisible() && m_pScreen->osd()->type() == PageViewMessage::IP)
-                    m_pScreen->osd()->hide();
+
+                if (m_pBBS->isUrl(m_rcUrl, rcOld)) {
+                    setCursor(Qt::PointingHandCursor);
+                    bUrl = true;
+                }
             }
 
-            if (m_pBBS->isUrl(m_rcUrl, rcOld)) {
-                setCursor(Qt::PointingHandCursor);
-                bUrl = true;
+            if (!bUrl) {
+                int nCursorType = m_pBBS->getCursorType(m_pScreen->mapToChar(pos));
+                if (nCursorType <= 9 && nCursorType >= 0)
+                    setCursor(cursor[nCursorType]);
             }
-        }
-
-        if (!bUrl) {
-            int nCursorType = m_pBBS->getCursorType(m_pScreen->mapToChar(me->pos()));
-            if (nCursorType <= 9 && nCursorType >= 0)
-                setCursor(cursor[nCursorType]);
         }
     }
 }
@@ -666,8 +678,10 @@ void Window::mouseReleaseEvent(QMouseEvent * me)
         return;
     m_bMouseClicked = false;
 
+    QPoint pos = m_pScreen->mapFrom(this, me->pos());
+
     // Left Button for selecting
-    m_ptSelEnd = me->pos();
+    m_ptSelEnd = pos;
     if (m_ptSelEnd != m_ptSelStart && m_bSelecting) {
         m_pBuffer->setSelect(m_pScreen->mapToChar(m_ptSelStart), m_pScreen->mapToChar(m_ptSelEnd), m_bRectCopy);
         m_pScreen->updateRegion();
@@ -683,7 +697,7 @@ void Window::mouseReleaseEvent(QMouseEvent * me)
 	if (m_scriptEngine != NULL && m_param.m_mapParam["loadscript"].toBool()) {
         QScriptValue func = m_scriptEngine->globalObject().property("QTerm").property("onMouseEvent");
         if (func.isFunction()) {
-            func.call(QScriptValue(), QScriptValueList() << 1 << (int) me->button() << (int) me->buttons() << (int) me->modifiers() << me->x() << me->y());
+            func.call(QScriptValue(), QScriptValueList() << 1 << (int) me->button() << (int) me->buttons() << (int) me->modifiers() << pos.x() << pos.y());
             if (m_scriptHelper->accepted()) {
                 return;
             }
@@ -700,6 +714,9 @@ void Window::mouseReleaseEvent(QMouseEvent * me)
     if (!m_bMouse || !m_bConnected)
         return;
 
+    if (!m_pScreen->isInContentArea(pos))
+        return;
+
     // url
     if (!m_pBBS->getUrl().isEmpty()) {
         bool ok;
@@ -713,7 +730,7 @@ void Window::mouseReleaseEvent(QMouseEvent * me)
         return;
     }
     // mouse menu
-    int nCursorType = m_pBBS->getCursorType(m_pScreen->mapToChar(me->pos()));
+    int nCursorType = m_pBBS->getCursorType(m_pScreen->mapToChar(pos));
     if (nCursorType<4 && nCursorType >= 0)
         m_pTelnet->write(direction[nCursorType], 4);
     else if (nCursorType<7 && nCursorType >= 4)
@@ -747,7 +764,7 @@ void Window::mouseReleaseEvent(QMouseEvent * me)
             break;
         }
     } else if (nCursorType == 8) {
-        QPoint ptPos = m_pScreen->mapToChar(me->pos());
+        QPoint ptPos = m_pScreen->mapToChar(pos);
 
         int ny = ptPos.y() - m_pBuffer->caretY();
         QByteArray cmd;
@@ -773,10 +790,10 @@ void Window::wheelEvent(QWheelEvent *we)
         QScriptValue func = m_scriptEngine->globalObject().property("QTerm").property("onWheelEvent");
         if (func.isFunction()) {
             #if (QT_VERSION < QT_VERSION_CHECK(5, 14, 0))
-            QPoint pt = we->pos();
+            QPoint pt = m_pScreen->mapFrom(this, we->pos());
             int orientation = (int) we->orientation();
             #else
-            QPoint pt = we->position().toPoint();
+            QPoint pt = m_pScreen->mapFrom(this, we->position().toPoint());
             int orientation = we->angleDelta().x() != 0 ? 1 : 2;
             #endif
             func.call(QScriptValue(), QScriptValueList() << we->pixelDelta().y() << (int) we->buttons() << (int) we->modifiers() << orientation << pt.x() << pt.y() );
@@ -919,6 +936,7 @@ void Window::connectHost()
         }
     }
     m_hostInfo->setTermInfo(strTerm, nColumn, nRow);
+    m_pTelnet->windowSizeChanged(nColumn, nRow);
 
 	m_pTelnet->setProxy(m_param.m_mapParam["proxytype"].toInt(),
 						m_param.m_mapParam["proxyauth"].toBool(),
@@ -1289,6 +1307,14 @@ void Window::on_actionCurrent_Session_Setting_triggered()
             Global::instance()->saveAddressXml(doc);
         }
         loadKeyboardTranslator(m_param.m_mapParam["keyboardprofile"].toString());
+        QString strTerm = m_param.m_mapParam["termtype"].toString();
+        int nColumn = m_param.m_mapParam["column"].toInt();
+        int nRow = m_param.m_mapParam["row"].toInt();
+        if (m_hostInfo != NULL)
+            m_hostInfo->setTermInfo(strTerm, nColumn, nRow);
+        if (nColumn != backup.m_mapParam["column"].toInt()
+                || nRow != backup.m_mapParam["row"].toInt())
+            m_pBuffer->setSize(nColumn, nRow);
     } else {
         m_param = backup;
     }

@@ -81,6 +81,26 @@ bool BBS::setCursorPos(const QPoint& pt, QRect& rc_old, QRect& rc_new)
     return rectOld != rectNew;
 }
 
+bool BBS::resetCursorPos(QRect& rc_old, QRect& rc_new)
+{
+    QRect rectOld = getSelectRect();
+    QRect rectNew;
+
+    TextLine *line = m_pBuffer->at(rectOld.y());
+    if (line != NULL)
+        line->setChanged(-1, -1);
+
+    m_ptCursor = QPoint(-1, -1);
+    m_rcSelection = rectNew;
+    m_strUrl.clear();
+    m_strIP.clear();
+
+    rc_old = rectOld;
+    rc_new = rectNew;
+
+    return rectOld != rectNew;
+}
+
 QString BBS::getMessage()
 {
     TextLine * line;
@@ -136,7 +156,7 @@ void BBS::setPageState()
         else
             m_nPageState = 0; //menu
     } else {
-        line = m_pBuffer->screen(m_pBuffer->line() - 1);  // last line
+        line = m_pBuffer->screen(getDisplayRows() - 1);  // last line
         if (isUnicolor(line)) {
             if (line->getText().indexOf("Ctrl-Q")!=-1 || line->getText().indexOf("^X/^Q")!=-1)
                 m_nPageState = 4; // editing
@@ -152,6 +172,8 @@ int BBS::getCursorType(const QPoint& pt)
         return 8;
 
     QRect rc = getSelectRect();
+    int rows = getDisplayRows();
+    int screenRow = pt.y() - m_nScreenStart;
 
     int nCursorType = 9;
 #ifdef SCRIPT_ENABLED
@@ -187,15 +209,15 @@ int BBS::getCursorType(const QPoint& pt)
     case 1:  // list
         if (pt.x() < 12) // LEFT
             nCursorType = 6;
-        else if (pt.y() - m_nScreenStart < 3) // HOME
+        else if (screenRow < 3) // HOME
             nCursorType = 0;
-        else if (pt.y() == m_pBuffer->lines() - 1) // END
+        else if (screenRow == rows - 1) // END
             nCursorType = 1;
         else if (pt.x() > m_pBuffer->columns() - 16
-                 && pt.y() - m_nScreenStart <= m_pBuffer->line() / 2) //PAGEUP
+                 && screenRow <= rows / 2) //PAGEUP
             nCursorType = 2;
         else if (pt.x() > m_pBuffer->columns() - 16
-                 && pt.y() - m_nScreenStart > m_pBuffer->line() / 2) // PAGEDOWN
+                 && screenRow > rows / 2) // PAGEDOWN
             nCursorType = 3;
         else if (rc.contains(pt))
             nCursorType = 7;
@@ -206,10 +228,10 @@ int BBS::getCursorType(const QPoint& pt)
         if (pt.x() < 12) // LEFT
             nCursorType = 6;
         else if (pt.x() > (m_pBuffer->columns() - 16)
-                 && (pt.y() - m_nScreenStart) <= m_pBuffer->line() / 2) // PAGEUP
+                 && screenRow <= rows / 2) // PAGEUP
             nCursorType = 2;
         else if (pt.x() > (m_pBuffer->columns() - 16)
-                 && (pt.y() - m_nScreenStart) > m_pBuffer->line() / 2) // PAGEDOWN
+                 && screenRow > rows / 2) // PAGEDOWN
             nCursorType = 3;
         else
             nCursorType = 9;
@@ -225,9 +247,22 @@ int BBS::getCursorType(const QPoint& pt)
     return nCursorType;
 }
 
+int BBS::getDisplayRows()
+{
+    int rows = m_pBuffer->line();
+    int start = m_pBuffer->lines() - rows;
+    for (int i = rows - 1; i >= 0; --i) {
+        TextLine *line = m_pBuffer->at(start + i);
+        if (line != NULL && !line->getText().trimmed().isEmpty())
+            return i + 1;
+    }
+    return rows;
+}
+
 bool BBS::isSelected(int index)
 {
     QRect rect = getSelectRect();
+
     // nothing selected
     if (rect.isNull())
         return false;
@@ -344,7 +379,7 @@ void BBS::updateSelectRect()
         break;
     case 1:
         if ((m_ptCursor.y() - m_nScreenStart) >= 3 &&
-                (m_ptCursor.y() - m_nScreenStart) < m_pBuffer->line() - 1 &&
+                (m_ptCursor.y() - m_nScreenStart) < getDisplayRows() - 1 &&
                 m_ptCursor.x() >= 12 && m_ptCursor.x() <= m_pBuffer->columns() - 16) {
 
             line =  m_pBuffer->at(m_ptCursor.y());

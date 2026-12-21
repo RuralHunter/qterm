@@ -79,6 +79,7 @@ public:
     void updateFont();
     QPoint mapToPixel(const QPoint&);
     QPoint mapToChar(const QPoint&);
+    bool isInContentArea(const QPoint&) const;
 
     QRect mapToRect(int, int, int, int);
     QRect mapToRect(const QRect&);

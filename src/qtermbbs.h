@@ -39,6 +39,7 @@ public:
     void setScreenStart(int);
     int getScreenStart();
     bool setCursorPos(const QPoint&, QRect&, QRect&);
+    bool resetCursorPos(QRect&, QRect&);
 
     bool isSelected(int);
     bool isSelected(const QPoint&);
@@ -66,6 +67,7 @@ public:
 protected:
     bool isUnicolor(TextLine *);
     bool isIllChar(QChar);
+    int getDisplayRows();
     Buffer *m_pBuffer;
 
     QRect m_rcUrl;

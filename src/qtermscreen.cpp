@@ -314,11 +314,8 @@ void Screen::updateFont()
             break;
         }
     }
-    int marginw,marginh;
-    marginw=marginh=0;
-    if (Frame::instance()->isMaximized()||Frame::instance()->isFullScreen()) {
-        marginw = (m_rcClient.width() - (m_pBuffer->columns()*m_nCharWidth))/2;
-    }
+    int marginw = qMax(0, (m_rcClient.width() - (m_pBuffer->columns()*m_nCharWidth))/2);
+    int marginh = qMax(0, (m_rcClient.height() - (m_pBuffer->line()*m_nCharHeight))/2);
     QPoint point = m_rcClient.topLeft();
     m_rcClient = QRect(point.x()+marginw, point.y()+marginh, m_pBuffer->columns()*m_nCharWidth, m_pBuffer->line()*m_nCharHeight);
     m_pASCIIFont->setWeight(QFont::Normal);
@@ -1159,6 +1156,13 @@ QPoint Screen::mapToChar(const QPoint& point)
     //FIXME add bound check
 
     return chPoint;
+}
+
+bool Screen::isInContentArea(const QPoint& point) const
+{
+    QRect rc(m_rcClient.topLeft(), QSize(m_pBuffer->columns()*m_nCharWidth,
+                                         m_pBuffer->line()*m_nCharHeight));
+    return rc.contains(point);
 }
 
 QRect Screen::mapToRect(int x, int y, int width, int height)
