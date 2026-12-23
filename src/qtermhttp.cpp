@@ -90,12 +90,21 @@ void Http::httpHeader()
     QString ValueString = m_codec->toUnicode(m_httpReply->rawHeader("Content-Disposition"));
     if (ValueString.right(1) != ";")
         ValueString += ";";
-    QRegularExpression re("filename=(.*);", QRegularExpression::CaseInsensitiveOption);
-    QRegularExpressionMatch match;
-    //re.setMinimal(true); //Dont FIXME:this will also split filenames with ';' inside, does anyone really do this?
-    int pos = ValueString.indexOf(re, 0, &match);
-    if (pos != -1)
-        m_strHttpFile = match.captured(1);
+    QString fileName;
+    QRegularExpression reStar("filename\\*\\s*=\\s*[^']*'[^']*'([^;]*)",
+                              QRegularExpression::CaseInsensitiveOption);
+    QRegularExpressionMatch match = reStar.match(ValueString);
+    if (match.hasMatch())
+        fileName = QString::fromUtf8(QByteArray::fromPercentEncoding(match.captured(1).trimmed().toUtf8()));
+    if (fileName.isEmpty()) {
+        QRegularExpression re("filename\\s*=\\s*(?:\"([^\"]*)\"|([^;]*))",
+                              QRegularExpression::CaseInsensitiveOption);
+        match = re.match(ValueString);
+        if (match.hasMatch())
+            fileName = match.captured(1).isEmpty() ? match.captured(2) : match.captured(1);
+    }
+    if (!fileName.trimmed().isEmpty())
+        m_strHttpFile = QFileInfo(fileName.trimmed()).fileName();
 
     if (m_bPreview) {
         QString strPool = Global::instance()->m_pref.strPoolPath;
@@ -111,7 +120,6 @@ void Http::httpHeader()
             // all the same
             if (fi2.size() == FileLength) {
                 m_bExist = true;
-                m_httpReply->abort();
                 break;
             } else {
                 m_strHttpFile = QString("%1/%2(%3).%4")
@@ -126,11 +134,13 @@ void Http::httpHeader()
         fi.setFile(m_strHttpFile);
 
         QString strExt = fi.suffix().toLower();
-        if (strExt == "jpg" || strExt == "jpeg" || strExt == "gif" ||
-                strExt == "mng" || strExt == "png" || strExt == "bmp")
-            m_bPreview = true;
-        else
-            m_bPreview = false;
+        m_bPreview = (strExt == "jpg" || strExt == "jpeg" || strExt == "gif" ||
+                strExt == "mng" || strExt == "png" || strExt == "bmp");
+
+        if (m_bExist) {
+            m_httpReply->abort();
+            return;
+        }
     } else {
         QString strSave = Global::instance()->getSaveFileName(m_strHttpFile, NULL);
         // no filename specified which means the user canceled this download
