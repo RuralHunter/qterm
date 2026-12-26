@@ -77,13 +77,16 @@ struct fsm_trans Telnet::substab[] = {
  * Constructor
  *------------------------------------------------------------------------
  */
-Telnet::Telnet(const QString & strTermType, int rows, int columns, bool isSSH)
+Telnet::Telnet(const QString & strTermType, int rows, int columns, bool isSSH, int hostType)
         : term(), from_socket(), to_ansi(), from_ansi(), to_socket()
 {
     term = strTermType.toUtf8();
 
     wx = columns;
     wy = rows;
+    m_hostType = hostType;
+    m_sshNawsPending = false;
+    m_sshServerDataSeen = false;
 
     done_naws = 0;
     synching = 0;
@@ -197,6 +200,8 @@ void Telnet::fsminit(u_char fsm[][NCHRS], struct fsm_trans ttab[], int nstates)
 void Telnet::connectHost(HostInfo * hostInfo)
 {
     done_naws = 0;
+    m_sshNawsPending = false;
+    m_sshServerDataSeen = false;
     synching = 0;
     doecho = 0;
     sndbinary = 0;
@@ -208,6 +213,27 @@ void Telnet::connectHost(HostInfo * hostInfo)
     socket->connectToHost(hostInfo);
     // host name resolving
     emit TelnetState(TSRESOLVING);
+}
+
+void Telnet::sendNawsOverSSH()
+{
+    m_sshNawsPending = false;
+    naws = 0;
+    QByteArray cmd(12, 0);
+    cmd[0] = (char)TCIAC;
+    cmd[1] = (char)TCWILL;
+    cmd[2] = (char)TONAWS;
+    cmd[3] = (char)TCIAC;
+    cmd[4] = (char)TCSB;
+    cmd[5] = (char)TONAWS;
+    cmd[6] = (char)((wx >> 8) & 0xff);
+    cmd[7] = (char)(wx & 0xff);
+    cmd[8] = (char)((wy >> 8) & 0xff);
+    cmd[9] = (char)(wy & 0xff);
+    cmd[10] = (char)TCIAC;
+    cmd[11] = (char)TCSE;
+    socket->writeBlock(cmd);
+    socket->flush();
 }
 
 void Telnet::windowSizeChanged(int x, int y)
@@ -223,6 +249,15 @@ void Telnet::windowSizeChanged(int x, int y)
         SSHSocket *sshSocket = qobject_cast<SSHSocket*>(socket);
         if (sshSocket)
                 sshSocket->requestWindowSize(x, y);
+        if (m_hostType == 0) {
+            // BBS learns screen size via Telnet NAWS; over plain OpenSSH the
+            // BBS ignores the pty size, so send NAWS proactively. Wait for
+            // the BBS to produce output so it has switched the pty to raw
+            // mode, otherwise early bytes are lost in the line discipline.
+            m_sshNawsPending = true;
+            if (m_sshServerDataSeen)
+                sendNawsOverSSH();
+        }
     } else
 #endif
     {
@@ -357,6 +392,13 @@ void Telnet::socketReadyRead()
         qWarning("Reading overflow from socket:nread>nbytes");
         return;
     }
+#ifdef SSH_ENABLED
+    if (d_isSSH && m_hostType == 0) {
+        m_sshServerDataSeen = true;
+        if (m_sshNawsPending)
+            sendNawsOverSSH();
+    }
+#endif
 
     //resize output buffer
     to_ansi.resize(2*nread);

@@ -55,9 +55,11 @@ private:
         uint32_t remoteWindow;
         uint32_t remotePacketSize;
         QByteArray data;
+        QByteArray pendingOut;
     }
     Channel;
     void channelOpened();
+    void flushPendingOut(int id);
     void adjustWindow(uint id, uint size);
     void remoteWindowAdjusted();
     void requestPty(uint id);

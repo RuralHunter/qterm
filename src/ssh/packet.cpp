@@ -96,8 +96,6 @@ void SSH2InBuffer::parseData()
 {
     if (m_socket == NULL)
         return;
-    int blockSize = m_transport == NULL ? 8 : m_transport->blockSize();
-    int macLen = m_transport == NULL ? 0 : m_transport->macLen();
     qint64 nbyte = m_socket->bytesAvailable();
     QByteArray from_socket = m_socket->readBlock(nbyte);
 
@@ -106,6 +104,10 @@ void SSH2InBuffer::parseData()
 
     // Parse packet
     while (m_in.size() > 8) {
+        int blockSize = m_transport == NULL ? 8 : m_transport->blockSize();
+        int macLen = m_transport == NULL ? 0 : m_transport->macLen();
+        if (m_incompletePacket.isEmpty() && m_in.size() < blockSize)
+            break;
 
 //   qDebug() << n << "bytes available";
 

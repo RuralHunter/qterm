@@ -108,15 +108,24 @@ void SSH2Channel::receiveData()
 void SSH2Channel::writeData(int id, const QByteArray & data)
 {
     Channel * target = m_channelList.at(id);
-    if (target->remoteWindow < (size_t) data.size()) {
-        qDebug("remote window too small");
-        return;
+    target->pendingOut.append(data);
+    flushPendingOut(id);
+}
+
+void SSH2Channel::flushPendingOut(int id)
+{
+    Channel * target = m_channelList.at(id);
+    while (!target->pendingOut.isEmpty() && target->remoteWindow > 0) {
+        int maxSize = target->remotePacketSize > 0 ? (int) target->remotePacketSize : 32768;
+        int size = qMin(target->pendingOut.size(), qMin(maxSize, (int) target->remoteWindow));
+        QByteArray chunk = target->pendingOut.left(size);
+        target->pendingOut.remove(0, size);
+        target->remoteWindow -= size;
+        m_out->startPacket(SSH2_MSG_CHANNEL_DATA);
+        m_out->putUInt32(target->remoteID);
+        m_out->putString(chunk);
+        m_out->sendPacket();
     }
-    m_channelList.at(id)->remoteWindow -= data.size();
-    m_out->startPacket(SSH2_MSG_CHANNEL_DATA);
-    m_out->putUInt32(target->remoteID);
-    m_out->putString(data);
-    m_out->sendPacket();
 }
 
 void SSH2Channel::channelOpened()
@@ -162,6 +171,7 @@ void SSH2Channel::remoteWindowAdjusted()
 #ifdef SSH_DEBUG
     qDebug() << "remote window: " << m_channelList.at(id)->remoteWindow;
 #endif
+    flushPendingOut(id);
 }
 
 void SSH2Channel::requestPty(uint id)

@@ -264,18 +264,19 @@ Window::Window(Frame * frame, Param param, const QString &uuid, QWidget * parent
 	int nColumn = m_param.m_mapParam["column"].toInt();
 	int nRow = m_param.m_mapParam["row"].toInt();
 	int nScroll = m_param.m_mapParam["scroll"].toInt();
+	int nHostType = m_param.m_mapParam["hosttype"].toInt();
 
     m_codec = QTextCodec::codecForName(param.m_mapParam["bbscode"].toString().toLatin1());
     m_pBuffer = new Buffer(nRow, nColumn, nScroll);
     if (param.m_mapParam["protocol"] == 0)
-        m_pTelnet = new Telnet(strTerm, nRow, nColumn, false);
+        m_pTelnet = new Telnet(strTerm, nRow, nColumn, false, nHostType);
     else {
 #ifndef SSH_ENABLED
         QMessageBox::warning(this, "QTerm",
                              tr("SSH support is not compiled, QTerm can only use Telnet!"));
-        m_pTelnet = new Telnet(strTerm, nRow, nColumn, false);
+        m_pTelnet = new Telnet(strTerm, nRow, nColumn, false, nHostType);
 #else
-        m_pTelnet = new Telnet(strTerm, nRow, nColumn, true);
+        m_pTelnet = new Telnet(strTerm, nRow, nColumn, true, nHostType);
 #endif
     }
     connect(m_pBuffer, SIGNAL(windowSizeChanged(int, int)),

@@ -109,7 +109,7 @@ class Telnet : public QObject
     Q_OBJECT
 
 public:
-    Telnet(const QString & termtype, int rows, int columns, bool isSSH) ;
+    Telnet(const QString & termtype, int rows, int columns, bool isSSH, int hostType = 0) ;
     ~Telnet();
 
     void setProxy(int nProxyType, //0-no proxy; 1-wingate; 2-sock4; 3-socks5
@@ -162,6 +162,7 @@ protected:
     int tnabort(int);
 
     //utility functions
+    void sendNawsOverSSH();
     int xputc_up(char);
     int xputs_up(char *);
     void putc_down(u_char);
@@ -212,6 +213,9 @@ private:
 
     // for test
     int wx, wy;
+    int m_hostType;
+    bool m_sshNawsPending;
+    bool m_sshServerDataSeen;
     int done_naws;
     bool d_isSSH;
     bool bConnected;
